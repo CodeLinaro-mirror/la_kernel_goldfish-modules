@@ -211,6 +211,7 @@ static void virtio_wifi_tx(struct ieee80211_hw *hw,
 	struct virtio_wifi_info *vi = hw->priv;
 	struct ieee80211_tx_info *txi = IEEE80211_SKB_CB(skb);
 	struct ieee80211_channel *channel;
+	struct sk_buff* copy;
 	int err;
 	struct send_queue *sq;
 	bool kick = !netdev_xmit_more();
@@ -228,17 +229,19 @@ static void virtio_wifi_tx(struct ieee80211_hw *hw,
 
 	if (ieee80211_hw_check(hw, SUPPORTS_RC_TABLE))
 		ieee80211_get_tx_rates(txi->control.vif, control->sta, skb,
-				   txi->control.rates,
-				   ARRAY_SIZE(txi->control.rates));
+			   txi->control.rates,
+			   ARRAY_SIZE(txi->control.rates));
 
 	if (txi->control.vif->type == NL80211_IFTYPE_STATION)
 		sq = vi->sq_sta;
 	else
 		sq = vi->sq_p2p;
+
 	free_old_xmit_skbs(sq);
-	err = xmit_skb(sq, skb);
+	copy = skb_copy(skb, GFP_ATOMIC);
+	err = xmit_skb(sq, copy);
 	if (unlikely(err)) {
-		dev_kfree_skb_any(skb);
+		dev_kfree_skb_any(copy);
 		return;
 	}
 	ieee80211_tx_info_clear_status(txi);
@@ -247,9 +250,9 @@ static void virtio_wifi_tx(struct ieee80211_hw *hw,
 	txi->control.rates[1].idx = -1;
 	// Always assume that tx is acked.
 	txi->flags |= IEEE80211_TX_STAT_ACK;
-	ieee80211_tx_status_noskb(hw, control->sta, txi);
-	skb_orphan(skb);
-	nf_reset_ct(skb);
+	ieee80211_tx_status_ni(hw, skb);
+	skb_orphan(copy);
+	nf_reset_ct(copy);
 
 	/*
 	 * If running out of space, stop queue to avoid getting packets that we
@@ -413,7 +416,7 @@ static void virtio_wifi_bss_info_changed(struct ieee80211_hw *hw,
 			bcn_int = vi->beacon_int;
 			until_tbtt = bcn_int - do_div(tsf, bcn_int);
 			hrtimer_start(&vi->beacon_timer, ns_to_ktime(
-					until_tbtt * 1000), HRTIMER_MODE_REL);
+					until_tbtt * NSEC_PER_USEC), HRTIMER_MODE_REL_SOFT);
 		}
 	}
 }
@@ -532,8 +535,7 @@ static int receive_buf(struct virtio_wifi_info *vi,
 		return 0;
 	}
 
-	if (skb->len >= IEEE80211_HEADER_LEN &&
-			ieee80211_is_probe_resp(hdr->frame_control)) {
+	if (ieee80211_is_probe_resp(hdr->frame_control)) {
 		struct ieee80211_mgmt *mgmt =
 				(struct ieee80211_mgmt *)skb->data;
 
@@ -745,7 +747,6 @@ static void virtio_wifi_beacon_tx(void *arg, u8 *mac, struct ieee80211_vif *vif)
 	}
 	skb_orphan(skb);
 	nf_reset_ct(skb);
-
 	if (vif->csa_active && ieee80211_csa_is_complete(vif))
 		ieee80211_csa_finish(vif);
 }
@@ -756,19 +757,16 @@ static enum hrtimer_restart virtio_wifi_beacon(struct hrtimer *timer)
 		container_of(timer, struct virtio_wifi_info, beacon_timer);
 	struct ieee80211_hw *hw = vi->hw;
 	u64 bcn_int = vi->beacon_int;
-	ktime_t next_bcn;
 
 	if (!vi->started)
-		goto out;
+		return HRTIMER_NORESTART;
 
 	ieee80211_iterate_active_interfaces_atomic(
 			hw, IEEE80211_IFACE_ITER_NORMAL,
 			virtio_wifi_beacon_tx, vi);
-	next_bcn = ktime_add(hrtimer_get_expires(timer),
-		ns_to_ktime(bcn_int * 5000));
-	hrtimer_start(&vi->beacon_timer, next_bcn, HRTIMER_MODE_ABS);
-out:
-	return HRTIMER_NORESTART;
+	hrtimer_forward(&vi->beacon_timer, hrtimer_get_expires(timer),
+			ns_to_ktime(bcn_int * NSEC_PER_USEC));
+	return HRTIMER_RESTART;
 }
 
 static const struct ieee80211_iface_limit virtio_wifi_if_limit[] = {
