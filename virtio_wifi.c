@@ -229,8 +229,8 @@ static void virtio_wifi_tx(struct ieee80211_hw *hw,
 
 	if (ieee80211_hw_check(hw, SUPPORTS_RC_TABLE))
 		ieee80211_get_tx_rates(txi->control.vif, control->sta, skb,
-				   txi->control.rates,
-				   ARRAY_SIZE(txi->control.rates));
+				txi->control.rates,
+				ARRAY_SIZE(txi->control.rates));
 
 	if (txi->control.vif->type == NL80211_IFTYPE_STATION)
 		sq = vi->sq_sta;
@@ -381,8 +381,8 @@ static int virtio_wifi_hwconfig(struct ieee80211_hw *hw, u32 changed)
 		u32 bcn_int = vi->beacon_int;
 		u64 until_tbtt = bcn_int - do_div(tsf, bcn_int);
 
-		hrtimer_start(&vi->beacon_timer, ns_to_ktime(until_tbtt * 1000),
-				HRTIMER_MODE_REL);
+		hrtimer_start(&vi->beacon_timer, ns_to_ktime(
+				until_tbtt * NSEC_PER_USEC), HRTIMER_MODE_REL);
 	}
 
 	return 0;
@@ -766,7 +766,7 @@ static enum hrtimer_restart virtio_wifi_beacon(struct hrtimer *timer)
 			hw, IEEE80211_IFACE_ITER_NORMAL,
 			virtio_wifi_beacon_tx, vi);
 	hrtimer_forward(&vi->beacon_timer, hrtimer_get_expires(timer),
-			ns_to_ktime(bcn_int * 5000));
+			ns_to_ktime(bcn_int * NSEC_PER_USEC));
 	return HRTIMER_RESTART;
 }
 
